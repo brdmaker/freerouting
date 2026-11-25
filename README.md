@@ -20,5 +20,5 @@ Note: the jar tries analytics calls on start; they fail harmlessly when the netw
 
 ## Render a routed board
 
-`python3 -I render_board.py board.dsn board.ses out.png` (needs Pillow) draws F.Cu and mirrored B.Cu
+`python3 -I render_board.py board.dsn board.ses out.png` (needs Pillow) draws one panel per copper layer (bottom layer mirrored; 2 to 6 layers)
 side by side. Quick visual check only; run the design rules check in your EDA tool.

@@ -1,4 +1,4 @@
-# Render a routed board (Specctra .dsn + .ses) to a two-panel PNG (F.Cu, mirrored B.Cu).
+# Render a routed board (Specctra .dsn + .ses) to a PNG with one panel per copper layer (bottom mirrored).
 # Usage: python3 -I render_board.py board.dsn board.ses out.png   (needs Pillow)
 # Quick check view only: no silkscreen/mask/net names; not a DRC.
 import sys, math
@@ -65,7 +65,8 @@ def rot(p, deg):
     c, s = math.cos(math.radians(deg)), math.sin(math.radians(deg))
     return (p[0]*c - p[1]*s, p[0]*s + p[1]*c)
 
-pads = {'F.Cu': [], 'B.Cu': []}   # list of polygons
+LAYERS = [l[1] for l in sub(sub(D, 'structure')[0], 'layer')]
+pads = {l: [] for l in LAYERS}   # list of polygons
 padinfo = []
 for ref, (img, px, py, side, ang) in placements.items():
     im = images.get(img)
@@ -83,14 +84,14 @@ for ref, (img, px, py, side, ang) in placements.items():
                 q = [(x+lx, y+ly) for x, y in q]
                 if side == 'back':
                     q = [(-x, y) for x, y in q]
-                    layer_ = 'B.Cu' if layer == 'F.Cu' else 'F.Cu'
+                    layer_ = LAYERS[-1] if layer == LAYERS[0] else LAYERS[0] if layer == LAYERS[-1] else layer
                 else: layer_ = layer
                 q = [rot(p, ang) for p in q]
                 q = [(x+px, y+py) for x, y in q]
                 pads[layer_].append(q)
     # courtyard-ish silkscreen skipped
 
-wires = {'F.Cu': [], 'B.Cu': []}; vias = []
+wires = {l: [] for l in LAYERS}; vias = []
 no = sub(sub(S_, 'routes')[0], 'network_out')[0]
 for net in sub(no, 'net'):
     for w in sub(net, 'wire'):
@@ -108,15 +109,20 @@ def T(p, mirror=False):
     x = (p[0]-x0)/1000*SC
     if mirror: x = W - x
     return (x, (y1-p[1])/1000*SC)
+COLS = [(214, 60, 60), (230, 170, 40), (60, 190, 90), (60, 110, 230), (170, 90, 220), (60, 200, 200)]
+def lcol(i, n):
+    return COLS[0] if i == 0 else COLS[3] if i == n-1 else COLS[(1, 2, 4, 5)[(i-1) % 4]]
 def draw_layer(layer, mirror):
+    i = LAYERS.index(layer); n = len(LAYERS); c = lcol(i, n)
     img = Image.new('RGB', (W, H), (16, 24, 16)); d = ImageDraw.Draw(img, 'RGBA')
     d.polygon([T(p, mirror) for p in bpts], fill=(24, 40, 24), outline=(230, 230, 80))
-    col_t = (214, 60, 60, 255) if layer == 'F.Cu' else (60, 110, 230, 255)
-    col_o = (60, 110, 230, 110) if layer == 'F.Cu' else (214, 60, 60, 110)
-    other = 'B.Cu' if layer == 'F.Cu' else 'F.Cu'
-    for w, pts in wires[other]:
-        d.line([T(p, mirror) for p in pts], fill=col_o, width=max(1, int(w/1000*SC)), joint='curve')
-    for q in pads[other]: d.polygon([T(p, mirror) for p in q], fill=col_o)
+    for o in LAYERS:
+        if o == layer: continue
+        co = lcol(LAYERS.index(o), n) + (70,)
+        for w, pts in wires[o]:
+            d.line([T(p, mirror) for p in pts], fill=co, width=max(1, int(w/1000*SC)), joint='curve')
+        for q in pads[o]: d.polygon([T(p, mirror) for p in q], fill=co)
+    col_t = c + (255,)
     for w, pts in wires[layer]:
         tp = [T(p, mirror) for p in pts]; lw = max(1, int(w/1000*SC))
         d.line(tp, fill=col_t, width=lw, joint='curve')
@@ -126,8 +132,10 @@ def draw_layer(layer, mirror):
         x, y = T((vx, vy), mirror); r = VD/2/1000*SC
         d.ellipse([x-r, y-r, x+r, y+r], fill=(200, 200, 200, 255)); r2 = 400/2/1000*SC
         d.ellipse([x-r2, y-r2, x+r2, y+r2], fill=(16, 24, 16, 255))
-    d.text((8, 6), f"{layer} ({'viewed from top' if layer=='F.Cu' else 'viewed from bottom, mirrored'})", fill=(255,255,255,255))
+    d.text((8, 6), f"{layer}" + (" (mirrored, viewed from bottom)" if mirror else ""), fill=(255,255,255,255))
     return img
-a = draw_layer('F.Cu', False); b = draw_layer('B.Cu', True)
-canvas = Image.new('RGB', (W*2+10, H), (0,0,0)); canvas.paste(a, (0,0)); canvas.paste(b, (W+10, 0))
-canvas.save(out); print(canvas.size, len(wires['F.Cu']), len(wires['B.Cu']), len(vias))
+imgs = [draw_layer(l, i == len(LAYERS)-1 and len(LAYERS) > 1) for i, l in enumerate(LAYERS)]
+cols = 2 if len(imgs) <= 4 else 3; rows = (len(imgs) + cols - 1) // cols
+canvas = Image.new('RGB', (W*cols + 10*(cols-1), H*rows + 10*(rows-1)), (0,0,0))
+for k, im in enumerate(imgs): canvas.paste(im, ((k % cols)*(W+10), (k//cols)*(H+10)))
+canvas.save(out); print(canvas.size, {l: len(wires[l]) for l in LAYERS}, len(vias))
