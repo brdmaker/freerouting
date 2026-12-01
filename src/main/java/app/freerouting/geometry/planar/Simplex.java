@@ -1087,7 +1087,14 @@ public final class Simplex extends TileShape implements Serializable {
           // and nextInnerDir, that is visible from next_inner_line
           boolean secondProjectionVisible = false;
           int tmpOuterLineNo = outerLineNo;
+          // Bounded to one full turn around the outer lines: with degenerate geometry neither exit
+          // condition below is ever met and the walk would wrap around forever.
+          int walkedLines = 0;
           while (!secondProjectionVisible) {
+            if (++walkedLines > outerSimplex.lines.length) {
+              currentDistance = Integer.MAX_VALUE;
+              break;
+            }
             if (tmpOuterLineNo == outerSimplex.lines.length - 1) {
               tmpOuterLineNo = 0;
             } else {
