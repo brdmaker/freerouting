@@ -1,10 +1,10 @@
 # freerouting binaries (orphan branch)
 
-Prebuilt headless-capable freerouting, built from `master` @ `01db81ca` (v2.5.1-SNAPSHOT, 2026-11-15).
+Prebuilt headless-capable freerouting, built from `master` @ `f975d26e` (v2.6.1) plus one patch (commit `7e220d72` on branch `claude/gallant-sagan-265kvc`): a bounded loop in `Simplex.calcDivisionLines`, which otherwise hangs the autorouter forever on some boards.
 
 | File | What |
 |---|---|
-| `freerouting.jar` | fat jar (`./gradlew executableJar -x test`), needs Java 25 |
+| `freerouting.jar` | patched fat jar (`./gradlew executableJar -x test`), needs Java 25 |
 | `linux-x64/jre25-freerouting-linux-x64.tar.xz` | minimal JRE 25 (jlink, ~60 MB unpacked) from Oracle JDK 25.0.5; unpacks to `rt/` |
 | `skills/freerouting/` | Claude skill: KiCad workflow (`SKILL.md`) + tuning guide (`tuning.md`); copy the folder to `.claude/skills/` |
 | `kicad_dsn.py` | pcbnew helper to import a routed SES into a board (needs a KiCad Python with `pcbnew`; DSN export is `kicad-cli pcb export specctra`); untested |
@@ -15,7 +15,7 @@ Use: `./freerouting.sh -de board.dsn -do board.ses -mp 20`
 JRE modules: java.base, desktop, logging, naming, net.http, sql, xml, management, prefs, scripting,
 security.jgss, compiler, jdk.unsupported, jdk.crypto.ec, jdk.management, jdk.jfr.
 
-Verified: routed an 2-layer 120-net board (ar488) with this JRE: 0 unrouted, no violations, ~2 min.
+Verified: routed a 4-layer 289-net KiCad 10 board (pass 1 in ~4.5 min, 49 unrouted) that hangs the unpatched master jar, and a 2-layer 120-net board (0 unrouted, 0 violations).
 Note: the jar tries analytics calls on start; they fail harmlessly when the network blocks them.
 
 ## Render a routed board
