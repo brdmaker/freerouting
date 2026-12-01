@@ -74,6 +74,7 @@ final class AutorouteBatchLoop {
     router.initialUnroutedCount = calculateIncompleteCount(router.board);
     router.resetAntiOscillationState();
     router.lastStopReason = null;
+    router.board.failureLog.clear();
 
     final BoardHistory bh = new BoardHistory(job.routerSettings);
 
@@ -199,7 +200,8 @@ final class AutorouteBatchLoop {
                             status.ripupCosts());
                     job.logInfo(fanoutMessage);
                   }
-                });
+                },
+                job::logInfo);
         router.fanoutTimedOut = fanoutSummary.isTimedOut();
 
         float fanoutCpuSecondsEnd = AutorouteRuntimeMetrics.currentThreadCpuSeconds();
@@ -209,14 +211,26 @@ final class AutorouteBatchLoop {
         if (fanoutCpuSecondsStart >= 0f && fanoutCpuSecondsEnd >= fanoutCpuSecondsStart) {
           fanoutCpuSecondsUsed = fanoutCpuSecondsEnd - fanoutCpuSecondsStart;
         } else {
-          fanoutCpuSecondsUsed = Math.max(0f, AutorouteRuntimeMetrics.cpuSecondsSnapshot(job));
+          float snapshot = AutorouteRuntimeMetrics.cpuSecondsSnapshot(job);
+          if (snapshot > 0f) {
+            fanoutCpuSecondsUsed = snapshot;
+          } else {
+            fanoutCpuSecondsUsed =
+                (fanoutCpuSecondsStart < 0f || fanoutCpuSecondsEnd < 0f) ? -1f : 0f;
+          }
         }
 
         float fanoutAllocatedMb;
         if (fanoutAllocatedMbStart >= 0f && fanoutAllocatedMbEnd >= fanoutAllocatedMbStart) {
           fanoutAllocatedMb = fanoutAllocatedMbEnd - fanoutAllocatedMbStart;
         } else {
-          fanoutAllocatedMb = Math.max(0f, AutorouteRuntimeMetrics.allocatedMemoryMbSnapshot(job));
+          float snapshot = AutorouteRuntimeMetrics.allocatedMemoryMbSnapshot(job);
+          if (snapshot > 0f) {
+            fanoutAllocatedMb = snapshot;
+          } else {
+            fanoutAllocatedMb =
+                (fanoutAllocatedMbStart < 0f || fanoutAllocatedMbEnd < 0f) ? -1f : 0f;
+          }
         }
 
         float fanoutPeakHeapMb =
@@ -232,16 +246,17 @@ final class AutorouteBatchLoop {
             String.format(
                 java.util.Locale.US,
                 "Fanout stage %s started with %d total SMD pins, completed in %.2f seconds, "
-                    + "escaped pins: %d/%d (%.1f%%), using %.2f total CPU seconds, "
-                    + "%.2f GB total allocated, and %.1f MB peak heap usage.",
+                    + "escaped pins: %d/%d (%.1f%%), using %s total CPU seconds, "
+                    + "%s GB total allocated, and %.1f MB peak heap usage.",
                 fanoutCompletionStatus,
                 finalEscape.totalSmdPins(),
                 fanoutSummary.totalDurationMillis() / 1000.0,
                 finalEscape.escapedCount(),
                 finalEscape.totalSmdPins(),
                 finalEscape.escapedPercentage(),
-                fanoutCpuSecondsUsed,
-                fanoutAllocatedMb / 1024.0f,
+                AutorouteRuntimeMetrics.formatOptionalMetric(fanoutCpuSecondsUsed, "%.2f"),
+                AutorouteRuntimeMetrics.formatOptionalMetric(
+                    fanoutAllocatedMb < 0f ? -1f : fanoutAllocatedMb / 1024.0f, "%.2f"),
                 fanoutPeakHeapMb);
         job.logInfo(fanoutSummaryMessage);
       }

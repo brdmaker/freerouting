@@ -33,6 +33,21 @@ class CliKiCadProjectSettingsTest {
   }
 
   @Test
+  void aLargerMinimumConnectionWidthIsTheNeckWidth() throws Exception {
+    // KiCad's DRC checks min_connection on traces too: a 0.15 mm neck on a board with a 0.2032 mm
+    // minimum connection width is a connection_width error.
+    Path project =
+        Files.writeString(
+            dir.resolve("board.kicad_pro"),
+            "{\"board\": {\"design_settings\": {\"rules\": "
+                + "{\"min_track_width\": 0.15, \"min_connection\": 0.2032}}}}");
+    SettingsMerger merger = new SettingsMerger(new DefaultSettings());
+
+    assertTrue(CliRunner.addKiCadProjectSettings(new RoutingJob(), project.toString(), merger));
+    assertEquals(203.2, merger.merge().getNeckWidthUm(), 1e-9);
+  }
+
+  @Test
   void anExplicitNeckWidthWins() throws Exception {
     Path project = Files.writeString(dir.resolve("board.kicad_pro"), PROJECT);
     SettingsMerger merger =
@@ -64,5 +79,41 @@ class CliKiCadProjectSettingsTest {
     Path broken = Files.writeString(dir.resolve("broken.kicad_pro"), "(kicad_pcb)");
     assertFalse(CliRunner.addKiCadProjectSettings(new RoutingJob(), broken.toString(), merger));
     assertEquals(0.0, merger.merge().getNeckWidthUm(), 1e-9);
+  }
+
+  @Test
+  void theClearancesAreThoseThatKiCadChecks() throws Exception {
+    // the project sets none: the defaults of KiCad
+    Path project = Files.writeString(dir.resolve("board.kicad_pro"), PROJECT);
+    SettingsMerger merger = new SettingsMerger(new DefaultSettings());
+    assertTrue(CliRunner.addKiCadProjectSettings(new RoutingJob(), project.toString(), merger));
+    assertEquals(500.0, merger.merge().copperToEdgeClearanceUm, 1e-9);
+    assertEquals(250.0, merger.merge().holeClearanceUm, 1e-9);
+
+    Path own =
+        Files.writeString(
+            dir.resolve("own.kicad_pro"),
+            "{\"board\": {\"design_settings\": {\"rules\": "
+                + "{\"min_copper_edge_clearance\": 0.3, \"min_hole_clearance\": 0.2}}}}");
+    merger = new SettingsMerger(new DefaultSettings());
+    assertTrue(CliRunner.addKiCadProjectSettings(new RoutingJob(), own.toString(), merger));
+    assertEquals(300.0, merger.merge().copperToEdgeClearanceUm, 1e-9);
+    assertEquals(200.0, merger.merge().holeClearanceUm, 1e-9);
+  }
+
+  @Test
+  void anExplicitClearanceWins() throws Exception {
+    Path project = Files.writeString(dir.resolve("board.kicad_pro"), PROJECT);
+    SettingsMerger merger =
+        new SettingsMerger(
+            new DefaultSettings(),
+            new CliSettings(
+                new String[] {
+                  "--router.copper_to_edge_clearance_um=375", "--router.hole_clearance_um=125"
+                }));
+
+    assertTrue(CliRunner.addKiCadProjectSettings(new RoutingJob(), project.toString(), merger));
+    assertEquals(375.0, merger.merge().copperToEdgeClearanceUm, 1e-9);
+    assertEquals(125.0, merger.merge().holeClearanceUm, 1e-9);
   }
 }

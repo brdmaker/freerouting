@@ -6,6 +6,7 @@ import app.freerouting.autoroute.BoardUpdateStrategy;
 import app.freerouting.autoroute.ItemSelectionStrategy;
 import app.freerouting.core.BoardFileDetails;
 import app.freerouting.io.FileFormat;
+import app.freerouting.io.kicad.KiCadAdjacentFiles;
 import app.freerouting.logger.FRLogger;
 import app.freerouting.settings.sources.DefaultSettings;
 import app.freerouting.util.ReflectionUtil;
@@ -21,10 +22,14 @@ import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 
 /** Aggregates persisted, runtime, and source-specific Freerouting settings. */
 public class GlobalSettings implements Serializable {
@@ -137,6 +142,9 @@ public class GlobalSettings implements Serializable {
   @SerializedName("debug")
   public final transient DebugSettings debugSettings = new DebugSettings();
 
+  @SerializedName("cli")
+  public final transient CliApplicationSettings cliSettings = new CliApplicationSettings();
+
   private final transient String[] supportedLanguages = {
     "en", "de", "zh", "zh_TW", "hi", "es", "it", "fr", "ar", "bn", "ru", "pt", "pt_BR", "ja", "ko",
     "pl", "nl", "tr", "vi", "id", "uk", "cs", "hu", "th", "sv", "ro", "ca", "da", "el", "fi", "he",
@@ -184,9 +192,85 @@ public class GlobalSettings implements Serializable {
 
   /**
    * The KiCad project file (.kicad_pro) provided with the design file via the -de command line
-   * argument. Its minimum track width becomes the default {@code router.neck_width_um}.
+   * argument. The larger of its minimum track width and minimum connection width becomes the
+   * default {@code router.neck_width_um}.
    */
   public transient String initialKiCadProjectFile;
+
+  /**
+   * The KiCad board file (.kicad_pcb) provided with the design file via the -de command line
+   * argument. Null if there is none. The fill settings of its zones, which the DSN does not carry,
+   * are applied to the planes of the design.
+   */
+  public transient String initialKiCadBoardFile;
+
+  /**
+   * Warns when KiCad files named like the DSN design ({@code <boardname>.kicad_pro}, {@code
+   * .kicad_dru}, {@code .kicad_pcb}) lie next to it without having been given with the -de command
+   * line argument. They are not loaded: the inputs stay those given with -de. The warning prints
+   * the -de argument that would load them.
+   *
+   * @return the -de argument that also loads the adjacent files, or null if there are none
+   */
+  public String warnAboutAdjacentKiCadFiles() {
+    List<Path> adjacent =
+        KiCadAdjacentFiles.notGiven(
+            initialInputFile,
+            initialKiCadDesignRulesFile,
+            initialKiCadProjectFile,
+            initialKiCadBoardFile);
+    if (adjacent.isEmpty()) {
+      return null;
+    }
+    String project = initialKiCadProjectFile;
+    String designRules = initialKiCadDesignRulesFile;
+    String board = initialKiCadBoardFile;
+    List<String> names = new ArrayList<>();
+    for (Path file : adjacent) {
+      String name = file.toString();
+      names.add("'" + file.getFileName() + "'");
+      if (name.endsWith(".kicad_pro")) {
+        project = name;
+      } else if (name.endsWith(".kicad_dru")) {
+        designRules = name;
+      } else {
+        board = name;
+      }
+    }
+    List<String> files =
+        Stream.of(
+                initialInputFile,
+                designSessionFilename,
+                initialRulesFile,
+                project,
+                designRules,
+                board)
+            .filter(Objects::nonNull)
+            .toList();
+    boolean hasPlus = files.stream().anyMatch(f -> f.indexOf('+') >= 0);
+    String argument;
+    if (hasPlus) {
+      argument =
+          files.stream()
+              .map(f -> f.chars().anyMatch(Character::isWhitespace) ? "\"" + f + "\"" : f)
+              .collect(Collectors.joining(" "));
+    } else {
+      argument = String.join("+", files);
+      if (argument.chars().anyMatch(Character::isWhitespace)) {
+        argument = "\"" + argument + "\"";
+      }
+    }
+    FRLogger.warn(
+        String.join(", ", names)
+            + (names.size() == 1 ? " lies" : " lie")
+            + " next to the design but "
+            + (names.size() == 1 ? "is" : "are")
+            + " not loaded, because these KiCad files are only read when given with -de. The KiCad"
+            + " DRC checks the rules that the DSN file does not carry (minimum track width, custom"
+            + " rules, zone fills), so the routed board may fail it. To use them, run with: -de "
+            + argument);
+    return argument;
+  }
 
   /**
    * The designSessionFilename field stores the optional Specctra session file (.ses) path provided
@@ -590,6 +674,21 @@ public class GlobalSettings implements Serializable {
    */
   public Boolean setValue(String propertyName, String newValue) {
     try {
+      if ("cli.progress_format".equalsIgnoreCase(propertyName)) {
+        CliApplicationSettings.ProgressFormat parsed =
+            CliApplicationSettings.ProgressFormat.parseOrNull(newValue);
+        if (parsed == null) {
+          FRLogger.warn(
+              "Invalid value '"
+                  + newValue
+                  + "' for 'cli.progress_format'. Supported values: none, ndjson. Keeping '"
+                  + cliSettings.progressFormat.name().toLowerCase(Locale.ROOT)
+                  + "'.");
+          return false;
+        }
+        cliSettings.progressFormat = parsed;
+        return true;
+      }
       if (propertyName.startsWith("router.")) {
         String relative = propertyName.substring("router.".length());
         String canonical = LegacyRouterSettingsBridge.canonicalCliPath(relative);
@@ -616,6 +715,37 @@ public class GlobalSettings implements Serializable {
   }
 
   /**
+   * Returns {@code true} when the command-line arguments ask for the version ({@code --version}).
+   *
+   * <p>The entry points check this before anything else is set up (user-data lock, logging,
+   * settings file, analytics, GUI or servers), so that a caller can read the version and check that
+   * the JAR runs without side effects.
+   *
+   * @param args command-line arguments to inspect
+   * @return whether {@code --version} is one of the arguments
+   */
+  public static boolean isVersionRequested(String[] args) {
+    if (args == null) {
+      return false;
+    }
+    for (String arg : args) {
+      if ("--version".equalsIgnoreCase(arg)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Returns the line printed by {@code --version}, e.g. {@code Freerouting 2.6.0}.
+   *
+   * @return the product name followed by the version
+   */
+  public static String getVersionLine() {
+    return "Freerouting " + FREEROUTING_VERSION;
+  }
+
+  /**
    * Applies supported command-line arguments to these settings.
    *
    * @param args command-line arguments to parse
@@ -629,17 +759,27 @@ public class GlobalSettings implements Serializable {
           showHelpOption = true;
           continue;
         }
+        if ("--version".equalsIgnoreCase(args[i])) {
+          // handled by the entry points before the settings are parsed
+          continue;
+        }
         if ("--calculate-benchmark-scores".equalsIgnoreCase(args[i])) {
+          CliDeprecationWarnings.warnDeprecatedFlagWithoutReplacement(
+              "--calculate-benchmark-scores");
           calculateBenchmarkScores = true;
           continue;
         }
         if (args[i].startsWith("--calculate-benchmark-scores.input=")) {
+          CliDeprecationWarnings.warnDeprecatedFlagWithoutReplacement(
+              "--calculate-benchmark-scores.input=");
           benchmarkScoresInput =
               args[i].substring("--calculate-benchmark-scores.input=".length()).trim();
           calculateBenchmarkScores = true;
           continue;
         }
         if (args[i].startsWith("--calculate-benchmark-scores.output=")) {
+          CliDeprecationWarnings.warnDeprecatedFlagWithoutReplacement(
+              "--calculate-benchmark-scores.output=");
           benchmarkScoresOutput =
               args[i].substring("--calculate-benchmark-scores.output=".length()).trim();
           calculateBenchmarkScores = true;
@@ -654,6 +794,7 @@ public class GlobalSettings implements Serializable {
           continue;
         }
         if (args[i].startsWith("--compare-boards=")) {
+          CliDeprecationWarnings.warnDeprecatedFlagWithoutReplacement("--compare-boards=");
           String[] files = args[i].substring("--compare-boards=".length()).split(",");
           if (files.length == 2) {
             compareFile1 = files[0].trim();
@@ -717,6 +858,7 @@ public class GlobalSettings implements Serializable {
             boolean hasRules = false;
             boolean hasKiCadRules = false;
             boolean hasKiCadProject = false;
+            boolean hasKiCadBoard = false;
 
             // Process each file and identify its type by extension
             for (String file : files) {
@@ -779,11 +921,20 @@ public class GlobalSettings implements Serializable {
                 }
                 initialKiCadProjectFile = file;
                 hasKiCadProject = true;
+              } else if (lowerFile.endsWith(".kicad_pcb")) {
+                if (hasKiCadBoard) {
+                  FRLogger.warn(
+                      "Multiple KiCad board files provided in -de argument. "
+                          + "Only the last one will be used.");
+                }
+                initialKiCadBoardFile = file;
+                hasKiCadBoard = true;
               } else {
                 FRLogger.warn(
                     "Unknown file type in -de argument: "
                         + file
-                        + ". Expected .dsn, .json, .ses, .rules, .kicad_dru or .kicad_pro");
+                        + ". Expected .dsn, .json, .ses, .rules, .kicad_dru, .kicad_pro or"
+                        + " .kicad_pcb");
               }
             }
 
@@ -792,6 +943,7 @@ public class GlobalSettings implements Serializable {
           }
         } else if (args[i].startsWith("-di")) {
           // the design directory is provided
+          CliDeprecationWarnings.warnDeprecatedFlag("-di", "--gui.input_directory=<dir>");
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
             guiSettings.inputDirectory = args[i + 1];
             i++;
@@ -837,14 +989,13 @@ public class GlobalSettings implements Serializable {
             i++;
           }
         } else if (args[i].startsWith("-dr")) {
+          CliDeprecationWarnings.warnDeprecatedFlag("-dr", "-de <design.dsn>+<rules.rules>");
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
             initialRulesFile = args[i + 1];
             i++;
           }
         } else if (args[i].startsWith("-mp")) {
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
-            LegacyRouterSettingsBridge.warnDeprecatedPath(
-                "-mp / --router.max_passes", "--router.autorouter.max_passes");
             routerSettings.autorouter.maxPasses = Integer.decode(args[i + 1]);
 
             if (routerSettings.autorouter.maxPasses < 0) {
@@ -981,8 +1132,11 @@ public class GlobalSettings implements Serializable {
           }
 
         } else if (args[i].startsWith("-dl")) {
+          CliDeprecationWarnings.warnDeprecatedFlag("-dl", "--logging.file.enabled=false");
           logging.file.enabled = false;
         } else if (args[i].startsWith("-da")) {
+          CliDeprecationWarnings.warnDeprecatedFlag(
+              "-da", "--usage_and_diagnostic_data.disable_analytics=true");
           usageAndDiagnosticData.disableAnalytics = true;
         } else if (args[i].startsWith("-host")) {
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
@@ -994,12 +1148,12 @@ public class GlobalSettings implements Serializable {
         } else if (args[i].startsWith("-inc")) {
           // ignore net class(es)
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
-            LegacyRouterSettingsBridge.warnDeprecatedPath(
-                "-inc / --router.ignore_net_classes", "--router.autorouter.ignore_net_classes");
             routerSettings.autorouter.ignoreNetClasses = args[i + 1].split(",");
             i++;
           }
         } else if (args[i].startsWith("-dct")) {
+          CliDeprecationWarnings.warnDeprecatedFlag(
+              "-dct", "--gui.dialog_confirmation_timeout=<seconds>");
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
             guiSettings.dialogConfirmationTimeout = Integer.parseInt(args[i + 1]);
 
@@ -1011,6 +1165,7 @@ public class GlobalSettings implements Serializable {
         } else if (args[i].startsWith("-ll")) {
           // get the log level from the command line arguments
           // and save it to the settings
+          CliDeprecationWarnings.warnDeprecatedFlag("-ll", "--logging.console.level=<level>");
           if (args.length > i + 1 && !args[i + 1].startsWith("-")) {
             logging.console.level = args[i + 1].toUpperCase();
             i++;
@@ -1052,7 +1207,7 @@ public class GlobalSettings implements Serializable {
   }
 
   public static final java.util.Set<String> DE_VALID_EXTENSIONS =
-      java.util.Set.of(".dsn", ".json", ".ses", ".rules", ".kicad_dru", ".kicad_pro");
+      java.util.Set.of(".dsn", ".json", ".ses", ".rules", ".kicad_dru", ".kicad_pro", ".kicad_pcb");
 
   public static final java.util.Set<String> DO_VALID_EXTENSIONS =
       java.util.Set.of(".ses", ".dsn", ".scr", ".rules", ".json", ".drc", ".frb", ".kicad_pcb");

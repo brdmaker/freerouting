@@ -5,6 +5,7 @@ import static java.util.Collections.shuffle;
 import app.freerouting.autoroute.AutorouteAttemptResult;
 import app.freerouting.autoroute.AutorouteAttemptState;
 import app.freerouting.autoroute.DesignBlocks;
+import app.freerouting.autoroute.FailureReason;
 import app.freerouting.autoroute.PerformanceProfiler;
 import app.freerouting.board.facade.RoutingBoard;
 import app.freerouting.board.model.items.Item;
@@ -235,24 +236,44 @@ final class AutoroutePassRunner {
           }
 
           if (autorouterResult.state == AutorouteAttemptState.ROUTED) {
+            if (router.board.failureLog != null) {
+              router.board.failureLog.recordSuccess(currentItem, netName(currentNetNo));
+            }
             ++routed;
           } else if ((autorouterResult.state == AutorouteAttemptState.ALREADY_CONNECTED)
               || (autorouterResult.state == AutorouteAttemptState.NO_UNCONNECTED_NETS)
               || (autorouterResult.state == AutorouteAttemptState.CONNECTED_TO_PLANE)) {
+            if (router.board.failureLog != null) {
+              router.board.failureLog.recordSuccess(currentItem, netName(currentNetNo));
+            }
             ++skipped;
           } else {
             Net net = router.board.rules.nets.get(currentItem.getNetNumber(i));
             String netName = net != null ? net.name : "net#" + currentItem.getNetNumber(i);
             router.board.failureLog.recordFailure(
-                currentItem, passNo, autorouterResult.state, autorouterResult.details);
+                currentItem,
+                passNo,
+                autorouterResult.state,
+                autorouterResult.details,
+                autorouterResult.failureReason,
+                netName);
             router.job.logDebug("Autorouter " + autorouterResult.details);
             int failureCount = router.board.failureLog.getFailureCount(currentItem);
             int netNo = currentItem.getNetNumber(i);
-            if (failureCount >= 2 && !designBlocked(router.board, currentItem, netNo)) {
-              List<Item> tracesToRip = failedNetRipItems(router.board, currentItem, netNo);
-              if (!tracesToRip.isEmpty()) {
-                router.board.removeItems(tracesToRip);
-                invalidateZeroRipupPairs(zeroRipupFailedPairs, tracesToRip);
+            if (failureCount >= 2) {
+              if (designBlocked(router.board, currentItem, netNo)) {
+                router.board.failureLog.recordNetFailure(
+                    netName,
+                    new FailureReason(
+                        FailureReason.FailureType.DESIGN_BLOCKED,
+                        "Connection is blocked by the board design (e.g. pin overlapping foreign"
+                            + " copper)."));
+              } else {
+                List<Item> tracesToRip = failedNetRipItems(router.board, currentItem, netNo);
+                if (!tracesToRip.isEmpty()) {
+                  router.board.removeItems(tracesToRip);
+                  invalidateZeroRipupPairs(zeroRipupFailedPairs, tracesToRip);
+                }
               }
             }
             if (itemsToGoCount <= 5 || failureCount >= 3) {
@@ -578,10 +599,12 @@ final class AutoroutePassRunner {
                     + netName(keptFromNet)
                     + "' is now kept away from it.";
               }
-              case RETIRED ->
-                  "failed again while '"
-                      + netName(keptFromNet)
-                      + "' was kept away; the pair is released.";
+              case RETIRED -> {
+                recordMaxRipupDepthFailure(netNo, keptFromNet, incompleteNets);
+                yield "failed again while '"
+                    + netName(keptFromNet)
+                    + "' was kept away; the pair is released.";
+              }
               case NONE -> "failed without ripping '" + netName(keptFromNet) + "'.";
             };
         logDebug(passNo, "net '" + netName(netNo) + "' " + message);
@@ -589,6 +612,38 @@ final class AutoroutePassRunner {
     }
     if (itemsRemovedByFlip > 0) {
       routerCounters.incompleteCount = router.calculateIncompleteCount(router.board);
+    }
+  }
+
+  /**
+   * Records {@link FailureReason.FailureType#MAX_RIPUP_DEPTH_REACHED} when the anti-oscillation
+   * {@link RipupMemory} retires a cyclic conflict pair after exhausting retries in both directions.
+   */
+  private void recordMaxRipupDepthFailure(int netNo, int keptFromNet, Set<Integer> incompleteNets) {
+    if (router.board.failureLog == null) {
+      return;
+    }
+    String netName = netName(netNo);
+    String keptFromName = netName(keptFromNet);
+    router.board.failureLog.recordNetFailure(
+        netName,
+        new FailureReason(
+            FailureReason.FailureType.MAX_RIPUP_DEPTH_REACHED,
+            "Cyclic rip-up conflict with net '"
+                + keptFromName
+                + "' exhausted anti-oscillation retry depth ("
+                + RipupMemory.MAX_FAILURES_WHILE_KEPT_AWAY
+                + " failed passes in each direction)."));
+    if (incompleteNets.contains(keptFromNet)) {
+      router.board.failureLog.recordNetFailure(
+          keptFromName,
+          new FailureReason(
+              FailureReason.FailureType.MAX_RIPUP_DEPTH_REACHED,
+              "Cyclic rip-up conflict with net '"
+                  + netName
+                  + "' exhausted anti-oscillation retry depth ("
+                  + RipupMemory.MAX_FAILURES_WHILE_KEPT_AWAY
+                  + " failed passes in each direction)."));
     }
   }
 
@@ -830,12 +885,26 @@ final class AutoroutePassRunner {
     int before = items.size();
     Set<Integer> ruleBlockedNets = ruleBlockedNets(router.board);
     items.removeIf(
-        item ->
-            (router.board.failureLog.getFailureCount(item) > 0
-                    || (ruleBlockedNets != null
-                        && item.netCount() == 1
-                        && ruleBlockedNets.contains(item.getNetNumber(0))))
-                && designBlocked(router.board, item, item.getNetNumber(0)));
+        item -> {
+          boolean blocked =
+              (router.board.failureLog.getFailureCount(item) > 0
+                      || (ruleBlockedNets != null
+                          && item.netCount() == 1
+                          && ruleBlockedNets.contains(item.getNetNumber(0))))
+                  && designBlocked(router.board, item, item.getNetNumber(0));
+          if (blocked && item.netCount() == 1) {
+            int netNo = item.getNetNumber(0);
+            Net net = router.board.rules.nets.get(netNo);
+            String netName = net != null ? net.name : "net#" + netNo;
+            router.board.failureLog.recordNetFailure(
+                netName,
+                new FailureReason(
+                    FailureReason.FailureType.DESIGN_BLOCKED,
+                    "Connection is blocked by the board design (e.g. pin overlapping foreign"
+                        + " copper)."));
+          }
+          return blocked;
+        });
     if (items.size() < before && router.job != null) {
       router.job.logDebug(
           "Not retrying "
