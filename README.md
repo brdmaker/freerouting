@@ -7,6 +7,7 @@ Prebuilt headless-capable freerouting, built from `master` @ `f975d26e` (v2.6.1)
 | `freerouting.jar` | patched fat jar (`./gradlew executableJar -x test`), needs Java 25 |
 | `linux-x64/jre25-freerouting-linux-x64.tar.xz` | minimal JRE 25 (jlink, ~60 MB unpacked) from Oracle JDK 25.0.5; unpacks to `rt/` |
 | `skills/freerouting/` | Claude skill: KiCad workflow (`SKILL.md`) + tuning guide (`tuning.md`); copy the folder to `.claude/skills/` |
+| `check_via_in_pad.py`, `dsnlib.py` | checks a routed DSN+SES for vias under/touching pads (exit 1 on failure); tested on routing results |
 | `kicad_dsn.py` | pcbnew helper to import a routed SES into a board (needs a KiCad Python with `pcbnew`; DSN export is `kicad-cli pcb export specctra`); untested |
 | `freerouting.sh` | unpacks the JRE on first use and runs the jar headless |
 

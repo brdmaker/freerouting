@@ -5,6 +5,27 @@ and judge by KiCad DRC + your eyes. Settings sources by priority (high wins): AP
 (`--router.*`) > env (`FREEROUTING__ROUTER__*`) > .rules > SES > DSN > `freerouting.json` > defaults.
 Full reference: docs/settings.md and docs/command_line_arguments.md in the freerouting repo.
 
+## Vias under pads (not allowed here)
+
+Disable via-in-pad explicitly, always: `--router.autorouter.via_in_pad=false --router.autorouter.via_touching_pad=false`.
+Leaving them out is NOT the same: freerouting auto-detects, and one via in or touching an SMD pad in the input
+DSN turns the feature on for the whole run (log line `The board's own vias decide: ...`). Test result on a bare
+4-layer board with one via seeded in a pad: default 209 vias under pads + 10 holes in pads + 13 touching;
+both flags `false`: 0 placed by the router. After routing run `check_via_in_pad.py board.dsn board.ses --touch`
+(must print `OK: no vias under pads`). With the flags off the router needs more room for vias, so expect
+somewhat more effort or a few more open connections on dense boards (in the test: 1 connection left open, versus 0 with via-in-pad on); fix those with `via_costs`, smaller vias or
+`neck_width_um` (see below), never by re-enabling via-in-pad.
+
+## Wide tracks that cannot leave their pads (neck-down)
+
+If a net class has wide tracks (e.g. a power class with 1.0 mm tracks and 0.8 mm vias) and its connections stay open
+with `VIA_PLACEMENT_BLOCKED` / `CLEARANCE_WALKED_EXHAUSTED` in the log, the track is wider than the corridor between
+the pads. Freerouting ships with neck-down off (`neck_width_um` unset = 0). Give it a minimum: add
+`--router.neck_width_um=200` (or pass the board's `.kicad_pro` with `-de board.dsn+board.kicad_pro`, whose
+min track width becomes the default). Tested on a 289-net board: `+24V` and `+5V` (1.0 mm class) went from 3 open
+connections each to fully routed, and the full board routed with 0 unrouted. Check the narrowed stubs against the
+current they carry.
+
 ## Vias too close to pads (tested)
 
 Default via-to-pad gap is the board clearance (e.g. 0.3 mm). Raise it for via<->pad only:
