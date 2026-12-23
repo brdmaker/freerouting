@@ -1,6 +1,6 @@
 # freerouting binaries (orphan branch)
 
-Prebuilt headless-capable freerouting, built from `master` @ `f975d26e` (v2.6.1) plus one patch (commit `7e220d72` on branch `claude/gallant-sagan-265kvc`): a bounded loop in `Simplex.calcDivisionLines`, which otherwise hangs the autorouter forever on some boards.
+Prebuilt headless-capable freerouting, built from branch `brdmaker` of this repo (@ `64680f85`: `master` @ `4b889972`, v2.6.1-SNAPSHOT, plus our patches, listed in `BRDMAKER.md` on that branch). Current patch: a bounded loop in `Simplex.calcDivisionLines`, which otherwise hangs the autorouter forever on some boards.
 
 | File | What |
 |---|---|
@@ -16,7 +16,7 @@ Use: `./freerouting.sh -de board.dsn -do board.ses -mp 20`
 JRE modules: java.base, desktop, logging, naming, net.http, sql, xml, management, prefs, scripting,
 security.jgss, compiler, jdk.unsupported, jdk.crypto.ec, jdk.management, jdk.jfr.
 
-Verified: routed a 4-layer 289-net KiCad 10 board (pass 1 in ~4.5 min, 49 unrouted) that hangs the unpatched master jar, and a 2-layer 120-net board (0 unrouted, 0 violations).
+Verified (2026-12-23 build): the 4-layer 289-net KiCad 10 board that hangs plain master (stuck in `Simplex.calcDivisionLines`) completes pass 1 in ~4.5 min (53 unrouted, pre-routed copper kept); a 2-layer 120-net board routes with 0 unrouted, 0 violations and, with via-in-pad off, no vias under pads; the `app.freerouting.geometry.*` unit tests pass (other tests were not run).
 Note: the jar tries analytics calls on start; they fail harmlessly when the network blocks them.
 
 ## Render a routed board
